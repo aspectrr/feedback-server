@@ -10,15 +10,27 @@ import {
   listFeedback,
   normalizeEntry,
 } from "./db";
+import type { FeedbackAccess } from "./access";
 
 // MCP server: agents read AND write feedback. Mounted at /mcp; auth is a
 // one-time code from POST /token sent as `Authorization: Bearer <code>`
 // (admin key accepted too). The factory runs per request, so each tool call
 // closes over the code that arrived on its own request.
+// ASPTR-236: reads are owner-only. index.ts resolves the access level from the
+// connection credential and forwards it as x-feedback-access; public intake
+// codes may submit but never list feedback or fetch screenshots.
 export const mcpHandler = createMcpHandler((ctx) => {
   const bearer =
     ctx.requestInfo?.headers.get("authorization")?.match(/^Bearer\s+(.+)/i)?.[1] ?? null;
   const origin = ctx.requestInfo ? new URL(ctx.requestInfo.url).origin : "";
+  const access: FeedbackAccess =
+    ctx.requestInfo?.headers.get("x-feedback-access") === "owner" ? "owner" : "intake";
+  const ownerOnly = (what: string) =>
+    teach(
+      `${what} is owner-only: connect with OAuth (browser consent once) or send the admin ` +
+        `x-api-key header. Public one-time codes from POST ${origin}/token are submit-only — ` +
+        "they can leave feedback but never read any source's entries or screenshots.",
+    );
 
   const server = new McpServer({ name: "feedback", version: "1.1.0" });
   const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
@@ -101,7 +113,7 @@ export const mcpHandler = createMcpHandler((ctx) => {
     "list_feedback",
     {
       description:
-        "List feedback entries, newest first. Optionally filter by source (skill/app name). Never consumes a code.",
+        "List feedback entries, newest first. Optionally filter by source (skill/app name). Never consumes a code. Owner-only: needs the OAuth connection or admin key — public intake codes are submit-only.",
       inputSchema: z.object({
         source: z.string().optional().describe("Filter by skill/app name"),
         limit: z.number().min(1).max(200).optional().describe("Max results (default 50)"),
@@ -109,6 +121,7 @@ export const mcpHandler = createMcpHandler((ctx) => {
       }),
     },
     async ({ source, limit, offset }) => {
+      if (access !== "owner") return ownerOnly("Reading feedback");
       const rows = listFeedback({ source, limit, offset });
       return text(JSON.stringify(rows, null, 2));
     }
@@ -118,12 +131,13 @@ export const mcpHandler = createMcpHandler((ctx) => {
     "get_feedback_screenshot",
     {
       description:
-        "Get the screenshot attached to a feedback entry (see list_feedback's has_screenshot flag) as an image.",
+        "Get the screenshot attached to a feedback entry (see list_feedback's has_screenshot flag) as an image. Owner-only: needs the OAuth connection or admin key.",
       inputSchema: z.object({
         id: z.number().int().describe("Feedback entry id"),
       }),
     },
     async ({ id }) => {
+      if (access !== "owner") return ownerOnly("Fetching a feedback screenshot");
       const shot = getScreenshot(id);
       if (!shot) {
         return text(`No screenshot for feedback #${id}`);

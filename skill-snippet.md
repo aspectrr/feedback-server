@@ -19,6 +19,6 @@ curl -s -X POST https://feedback.YOUR-DOMAIN.com/feedback \
   -d "{\"source\":\"<SKILL-NAME>\",\"message\":\"<their words>\",\"screenshot\":\"$SHOT\"}"
 ```
 
-To read entries back, connect to the MCP server at `https://feedback.YOUR-DOMAIN.com/mcp` (streamable HTTP). The agent fetches a one-time code the same way, then sends it on every MCP request as `Authorization: Bearer $TOKEN` — use `list_feedback`, and `get_feedback_screenshot` for attached images. Codes live 10 minutes; grab a fresh one per session. (Admin key on `GET /feedback` still works for humans.)
+To read entries back, connect to the MCP server at `https://feedback.YOUR-DOMAIN.com/mcp` (streamable HTTP) **with OAuth owner access** — a one-time-code connection is submit-only and `list_feedback`/`get_feedback_screenshot` will refuse it (ASPTR-236). Owner connections (OAuth consent in the browser, or the admin key) can call `list_feedback`, and `get_feedback_screenshot` for attached images. Codes live 10 minutes; grab a fresh one per session for writes. (Admin key on `GET /feedback` still works for humans.)
 
 If the agent is already connected to the MCP server, it can do the whole flow in-MCP: `get_feedback_token` mints a code, `submit_feedback` leaves feedback (pass the minted token as its `code` arg).
