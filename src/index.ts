@@ -3,6 +3,7 @@ import { cors } from "@elysiajs/cors";
 import { httpRoutes } from "./http";
 import { mcpHandler } from "./mcp";
 import { oauthRoutes } from "./oauth";
+import { feedbackAccess } from "./access";
 import { getAccessToken, getToken, isTokenExpired } from "./db";
 
 const ADMIN_KEY = process.env.ADMIN_KEY;
@@ -23,13 +24,19 @@ const app = new Elysia()
   //   3. One-time feedback code from POST /token — valid until its 10-min TTL,
   //      because an MCP session needs several requests. Writes stay gated by
   //      single-use codes inside the tools.
+  // ASPTR-236: the connection credential decides read access. Owner (OAuth or
+  // admin key) may list feedback/screenshots; a public intake code may only
+  // submit — it is forwarded as x-feedback-access: intake and the read tools
+  // refuse it. Codes are unguessable but publicly mintable, so they must not
+  // open every source's feedback history.
   // No /mcp rate limit: MCP's opening burst would trip 10/min; unguessable
   // credentials are the gate.
   .all("/mcp", async ({ request, set }) => {
-    const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(.+)/i)?.[1];
+    const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(.+)/i)?.[1] ?? null;
+    const apiKey = request.headers.get("x-api-key") ?? null;
     const codeRow = bearer ? getToken(bearer) : null;
     const authed =
-      request.headers.get("x-api-key") === ADMIN_KEY ||
+      apiKey === ADMIN_KEY ||
       (codeRow !== null && !isTokenExpired(codeRow.created_at)) ||
       (bearer !== null && (await getAccessToken(bearer)));
     if (!authed) {
@@ -39,12 +46,15 @@ const app = new Elysia()
       return {
         error: "unauthorized",
         hint:
-          `OAuth: connect with any MCP client and approve in the browser (one time). ` +
-          `Manual fallback: curl -X POST ${o}/token → {"token":"…"}, then send "Authorization: Bearer <code>". ` +
+          `OAuth: connect with any MCP client and approve in the browser (one time; owner access — read + submit). ` +
+          `Manual fallback: curl -X POST ${o}/token → {"token":"…"}, then send "Authorization: Bearer <code>" ` +
+          `(submit-only: reads need the OAuth/admin owner connection). ` +
           "Codes last 10 minutes and are single-use for writes; reads never consume one.",
       };
     }
-    return mcpHandler.fetch(request);
+    const level = await feedbackAccess({ bearer, apiKey, adminKey: ADMIN_KEY, tokenExists: getAccessToken });
+    const forward = new Request(request, { headers: new Headers([...request.headers, ["x-feedback-access", level]]) });
+    return mcpHandler.fetch(forward);
   })
   .onError(({ code, set }) => {
     if (code === "VALIDATION") {
